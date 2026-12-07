@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Used parts search — 2015 Subaru XV Crosstrek</title>
 <style>
-  :root { color-scheme: light; --ink:#1a1a1a; --muted:#5d6670; --line:#d8dde2; --bg:#f6f7f8; --panel:#fff; --accent:#264d6e; --warn:#8a4b00; }
+  :root { color-scheme: light; --ink:#1a1a1a; --muted:#5d6670; --line:#d8dde2; --bg:#f6f7f8; --panel:#fff; --accent:#264d6e; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
   main { max-width:1080px; margin:0 auto; padding:2rem 1.25rem 3rem; }
@@ -15,8 +15,6 @@
   p { margin:.6rem 0; }
   .meta { color:var(--muted); font-size:.92rem; margin:0 0 1.5rem; }
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1rem 1.25rem; margin:1rem 0; }
-  .warn { border-left:4px solid #c47f1c; background:#fff9ef; }
-  .warn strong { color:var(--warn); }
   code { background:#eef1f3; padding:.1em .35em; border-radius:3px; font-size:.92em; }
   .specs { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:.6rem 1.5rem; margin:.75rem 0 0; }
   .specs div { border-top:1px solid var(--line); padding-top:.45rem; }
@@ -43,12 +41,11 @@
 
 <header>
   <h1>Used parts search — 2015 Subaru XV Crosstrek</h1>
-  <p class="meta">car-part.com inventory pulled 7 December 2026 · sorted from ZIP 07662 · 500-mile radius · 100,000-mile donor cap where mileage was reported</p>
+  <p class="meta">car-part.com inventory pulled 7 December 2026 · VIN JF2GPAAC6FG297396 (confirmed) · sorted from ZIP 07662 · 500-mile radius · 100,000-mile donor cap where mileage was reported</p>
 </header>
 
-<section class="panel warn">
-  <p><strong>VIN correction needed before ordering.</strong> The VIN as supplied, <code>JF2GPAACBFG297396</code>, fails NHTSA validation: position 9 is <code>B</code>, which is not a valid check-digit character (error codes 400 and 1).</p>
-  <p>Recalculating the 9th position gives <code>6</code>. With <code>JF2GPAAC6FG297396</code>, NHTSA returns a clean decode (error code 0). All results below are based on that corrected VIN. Confirm the 9th character on the vehicle's VIN plate before purchasing.</p>
+<section class="panel">
+  <p><strong>VIN confirmed.</strong> The VIN originally supplied, <code>JF2GPAACBFG297396</code>, failed NHTSA validation because position 9 was <code>B</code>. The corrected VIN <code>JF2GPAAC6FG297396</code> has been confirmed against the vehicle and decodes cleanly (NHTSA error code 0). All results below are based on that VIN.</p>
 </section>
 
 <section class="panel">
