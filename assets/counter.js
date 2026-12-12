@@ -25,27 +25,31 @@
     }, 0);
   }
 
-  var siteNode = (function () {
-    var existing = document.querySelector("[data-site-total]");
-    if (existing) return existing;
+  var showSiteTotal = config.showSiteTotal !== false;
+  var siteNode = null;
+  if (showSiteTotal) {
+    siteNode = (function () {
+      var existing = document.querySelector("[data-site-total]");
+      if (existing) return existing;
 
-    var wrapper = document.createElement("p");
-    wrapper.className = "nadfink-site-total";
-    var label = document.createElement("span");
-    label.textContent = "Site views: ";
-    var value = document.createElement("strong");
-    value.setAttribute("data-site-total", "");
-    wrapper.appendChild(label);
-    wrapper.appendChild(value);
+      var wrapper = document.createElement("p");
+      wrapper.className = "nadfink-site-total";
+      var label = document.createElement("span");
+      label.textContent = "Site views: ";
+      var value = document.createElement("strong");
+      value.setAttribute("data-site-total", "");
+      wrapper.appendChild(label);
+      wrapper.appendChild(value);
 
-    var footer = document.querySelector("footer.site-footer") || document.body;
-    footer.appendChild(wrapper);
-    return value;
-  })();
+      var footer = document.querySelector("footer.site-footer") || document.body;
+      footer.appendChild(wrapper);
+      return value;
+    })();
+  }
 
   function render(node, count, total) {
     node.textContent = format(count);
-    if (total !== undefined && isFinite(Number(total))) {
+    if (siteNode && total !== undefined && isFinite(Number(total))) {
       siteNode.textContent = format(total);
     }
   }
@@ -54,7 +58,9 @@
   nodes.forEach(function (node) {
     render(node, seedFor(node));
   });
-  siteNode.textContent = format(totalSeed());
+  if (siteNode) {
+    siteNode.textContent = format(totalSeed());
+  }
 
   // The deploy URL has not been filled in yet: keep the seeded values only.
   if (!endpoint || /REPLACE-ME|example\.workers\.dev/i.test(endpoint)) return;
