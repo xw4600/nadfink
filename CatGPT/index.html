@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CatGPT</title>
+  <meta name="description" content="CatGPT - a totally serious AI assistant. Meow.">
+  <style>
+    :root {
+      --bg: #f6f3ee;
+      --panel: #ffffff;
+      --ink: #2b2b2b;
+      --muted: #6f6a64;
+      --line: #e4ddd4;
+      --accent: #d97745;
+      --accent-soft: #f7e8df;
+      --user: #2f5d50;
+      --user-soft: #e7f0ec;
+      --cat-bubble: #fbf7f2;
+      --shadow: 0 10px 30px rgba(43, 43, 43, 0.08);
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Georgia", "Times New Roman", serif;
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 500px at 10% -10%, #f2dfd2 0%, transparent 70%),
+        radial-gradient(900px 400px at 90% 0%, #e7efe9 0%, transparent 70%),
+        var(--bg);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+
+    .app {
+      width: min(920px, 100%);
+      min-height: calc(100vh - 48px);
+      display: flex;
+      flex-direction: column;
+      background: rgba(255, 255, 255, 0.55);
+      border: 1px solid rgba(228, 221, 212, 0.9);
+      border-radius: 28px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      backdrop-filter: blur(4px);
+    }
+
+    .header {
+      padding: 22px 26px 18px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, #fffaf6 0%, #fff 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo {
+      width: 52px;
+      height: 52px;
+      border-radius: 16px;
+      background: var(--accent-soft);
+      border: 1px solid #efcfbd;
+      display: grid;
+      place-items: center;
+      font-size: 28px;
+      line-height: 1;
+      flex-shrink: 0;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.8);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 30px;
+      line-height: 1.1;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+    }
+
+    .brand h1 span {
+      color: var(--accent);
+    }
+
+    .tagline {
+      margin: 4px 0 0;
+      font-size: 14px;
+      color: var(--muted);
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      letter-spacing: 0.01em;
+    }
+
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: #f8f5f1;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      white-space: nowrap;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #8fb39f;
+      box-shadow: 0 0 0 4px rgba(143, 179, 159, 0.15);
+    }
+
+    .chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .intro {
+      align-self: center;
+      text-align: center;
+      padding: 18px 20px 6px;
+      max-width: 520px;
+    }
+
+    .intro .paw {
+      font-size: 34px;
+      margin-bottom: 8px;
+      display: block;
+      filter: saturate(0.8);
+    }
+
+    .intro h2 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .intro p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.6;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+    }
+
+    .message {
+      display: flex;
+      gap: 12px;
+      max-width: 82%;
+      animation: rise 0.18s ease-out;
+    }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .message.user {
+      align-self: flex-end;
+      flex-direction: row-reverse;
+    }
+
+    .message.cat {
+      align-self: flex-start;
+    }
+
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+      flex-shrink: 0;
+      margin-top: 2px;
+      border: 1px solid var(--line);
+    }
+
+    .cat .avatar {
+      background: var(--accent-soft);
+      border-color: #efcfbd;
+    }
+
+    .user .avatar {
+      background: var(--user-soft);
+      border-color: #d5e3dc;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--user);
+    }
+
+    .bubble-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .name {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      padding: 0 4px;
+    }
+
+    .user .name {
+      text-align: right;
+    }
+
+    .bubble {
+      padding: 14px 16px;
+      border-radius: 18px;
+      line-height: 1.65;
+      font-size: 16px;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      border: 1px solid var(--line);
+    }
+
+    .cat .bubble {
+      background: var(--cat-bubble);
+      color: #3a342f;
+      border-top-left-radius: 6px;
+    }
+
+    .user .bubble {
+      background: var(--user);
+      color: #f7faf8;
+      border-color: #2a5348;
+      border-top-right-radius: 6px;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      font-size: 15px;
+    }
+
+    .composer-wrap {
+      padding: 16px 24px 24px;
+      border-top: 1px solid var(--line);
+      background: linear-gradient(180deg, #fcfaf7 0%, #fff 100%);
+    }
+
+    .composer {
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid #d9d1c7;
+      border-radius: 20px;
+      padding: 10px 10px 10px 18px;
+      box-shadow: 0 2px 8px rgba(43,43,43,0.04);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .composer:focus-within {
+      border-color: #cfa68f;
+      box-shadow: 0 2px 0 rgba(217, 119, 69, 0.08), 0 6px 18px rgba(217, 119, 69, 0.08);
+    }
+
+    .composer textarea {
+      flex: 1;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: var(--ink);
+      font-size: 15px;
+      line-height: 1.5;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+      padding: 10px 0;
+      min-height: 24px;
+      max-height: 160px;
+    }
+
+    .composer textarea::placeholder {
+      color: #a39b92;
+    }
+
+    .send-btn {
+      border: none;
+      background: var(--accent);
+      color: #fffaf7;
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      transition: transform 0.08s ease, background 0.15s ease, opacity 0.15s ease;
+      box-shadow: 0 4px 10px rgba(217, 119, 69, 0.25);
+    }
+
+    .send-btn:hover {
+      background: #c96a3a;
+    }
+
+    .send-btn:active {
+      transform: translateY(1px);
+    }
+
+    .send-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+      box-shadow: none;
+    }
+
+    .send-btn svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+
+    .footnote {
+      margin: 10px 6px 0;
+      font-size: 12px;
+      color: #8a827a;
+      text-align: center;
+      font-family: "Trebuchet MS", "Verdana", sans-serif;
+    }
+
+    @media (max-width: 700px) {
+      body { padding: 10px; }
+      .app { min-height: calc(100vh - 20px); border-radius: 22px; }
+      .header { padding: 18px 18px 16px; align-items: flex-start; flex-direction: column; }
+      .status { align-self: flex-start; }
+      .chat { padding: 20px 14px 14px; }
+      .message { max-width: 94%; }
+      .composer-wrap { padding: 12px 14px 18px; }
+      .brand h1 { font-size: 26px; }
+      .intro h2 { font-size: 21px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">🐱</div>
+        <div>
+          <h1>Cat<span>GPT</span></h1>
+          <p class="tagline">The world's most advanced feline language model*</p>
+        </div>
+      </div>
+      <div class="status" aria-label="Status: online and napping">
+        <span class="status-dot" aria-hidden="true"></span>
+        Online (napping)
+      </div>
+    </header>
+
+    <section class="chat" id="chat" aria-label="Conversation" aria-live="polite">
+      <div class="intro">
+        <span class="paw" aria-hidden="true">🐾</span>
+        <h2>How can I help you today?</h2>
+        <p>Ask a question, share a thought, or just say hello. CatGPT has opinions. Mostly about naps.</p>
+      </div>
+
+      <div class="message cat">
+        <div class="avatar" aria-hidden="true">🐱</div>
+        <div class="bubble-wrap">
+          <div class="name">CatGPT</div>
+          <div class="bubble">meow purr meow</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="composer-wrap">
+      <form class="composer" id="composer" action="#">
+        <textarea id="input" rows="1" placeholder="Message CatGPT..." aria-label="Message CatGPT" autocomplete="off"></textarea>
+        <button class="send-btn" id="send" type="submit" aria-label="Send message">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 2 11 13"></path>
+            <path d="M22 2 15 22 11 13 2 9z"></path>
+          </svg>
+        </button>
+      </form>
+      <p class="footnote">*May produce meows, purrs, hisses, and the occasional low growl. Not actual advice.</p>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // Weighted vocabulary: higher weight = more frequent.
+      var WORDS = [
+        { text: "meow", weight: 10 },
+        { text: "purr", weight: 6 },
+        { text: "hiss", weight: 2 },
+        { text: "low growl", weight: 1 }
+      ];
+
+      var TOTAL_WEIGHT = WORDS.reduce(function (sum, w) { return sum + w.weight; }, 0);
+
+      var chat = document.getElementById("chat");
+      var form = document.getElementById("composer");
+      var input = document.getElementById("input");
+      var sendBtn = document.getElementById("send");
+
+      function pickWeighted() {
+        var r = Math.random() * TOTAL_WEIGHT;
+        var cumulative = 0;
+        for (var i = 0; i < WORDS.length; i++) {
+          cumulative += WORDS[i].weight;
+          if (r < cumulative) {
+            return WORDS[i].text;
+          }
+        }
+        return WORDS[WORDS.length - 1].text;
+      }
+
+      function randomInt(min, max) {
+        return Math.floor(Math.random() * (max - min + 1)) + min;
+      }
+
+      function generateCatResponse() {
+        // A random pattern of 3 to 12 weighted words.
+        var count = randomInt(3, 12);
+        var parts = [];
+        for (var i = 0; i < count; i++) {
+          parts.push(pickWeighted());
+        }
+        return parts.join(" ");
+      }
+
+      function isFarewell(text) {
+        // Match whole words/phrases: bye, goodbye, thank you, thanks (case-insensitive).
+        return /\b(?:bye|goodbye|thank you|thanks)\b/i.test(text);
+      }
+
+      function getResponse(userText) {
+        if (isFarewell(userText)) {
+          return "purr head bunt";
+        }
+        return generateCatResponse();
+      }
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function appendMessage(role, text) {
+        var msg = document.createElement("div");
+        msg.className = "message " + role;
+
+        var avatar = document.createElement("div");
+        avatar.className = "avatar";
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.textContent = role === "cat" ? "🐱" : "You";
+
+        var wrap = document.createElement("div");
+        wrap.className = "bubble-wrap";
+
+        var name = document.createElement("div");
+        name.className = "name";
+        name.textContent = role === "cat" ? "CatGPT" : "You";
+
+        var bubble = document.createElement("div");
+        bubble.className = "bubble";
+        bubble.textContent = text;
+
+        wrap.appendChild(name);
+        wrap.appendChild(bubble);
+        msg.appendChild(avatar);
+        msg.appendChild(wrap);
+        chat.appendChild(msg);
+
+        // Scroll to the newest message.
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      function autoResize() {
+        input.style.height = "auto";
+        input.style.height = Math.min(input.scrollHeight, 160) + "px";
+      }
+
+      function handleSend() {
+        var text = input.value.trim();
+        if (!text) {
+          return;
+        }
+
+        appendMessage("user", text);
+        var reply = getResponse(text);
+        appendMessage("cat", reply);
+
+        input.value = "";
+        autoResize();
+        input.focus();
+      }
+
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        handleSend();
+      });
+
+      // Enter sends; Shift+Enter inserts a newline.
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          handleSend();
+        }
+      });
+
+      input.addEventListener("input", autoResize);
+
+      // Focus input on load for immediate typing.
+      input.focus();
+    })();
+  </script>
+</body>
+</html>
+<!-- coded by Big Pickle -->
