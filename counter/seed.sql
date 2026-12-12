@@ -21,6 +21,7 @@ INSERT OR IGNORE INTO page_views (key, count) VALUES
 ('1245', 44),
 ('1328', 17),
 ('1390', 28),
+('1400', 0),
 ('__site__', 1335);
 
 -- coded by Big Pickle

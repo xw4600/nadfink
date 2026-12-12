@@ -26,6 +26,7 @@ COUNTS = {
     "1245": 44,    # lubrican
     "1328": 17,    # 3d
     "1390": 28,    # news (kept in the site total; page excluded from export)
+    "1400": 0,     # CatGPT
 }
 
 SITE_KEY = "__site__"
