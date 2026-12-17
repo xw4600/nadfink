@@ -1,0 +1,1405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Double Fister</title>
+<meta name="description" content="Drive a combat tank and fire in any direction">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; font-size: 20px; pointer-events: none; }
+  .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
+  .screen.show { display: grid; }
+  .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
+  .screen button, .screen [data-click] { pointer-events: auto; }
+  .screen h1 { margin: 0 0 16px; font-size: 64px; letter-spacing: 4px; color: var(--accent); }
+  .screen p { margin: 8px 0; font-size: 18px; }
+  .key { color: var(--accent); }
+  .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
+</style>
+<!-- three.js 0.180 and its bloom passes, as one global THREE. Game Vibes keeps
+     three.min.js beside the games, since a page opened from a file can load a
+     script next to it but not a module. -->
+<script src="./three.min.js"></script>
+</head>
+<body>
+<div id="hud"><span id="score">0</span><span class="dim">BEST <span id="best">—</span></span></div>
+
+<div id="title" class="screen show"><div>
+  <h1>DOUBLE FISTER</h1>
+  <p>Roll out. Blast the winged toasters before they toast you.</p>
+  <p><span class="key">←</span> <span class="key">↑</span> <span class="key">↓</span> <span class="key">→</span> move · <span class="key">W</span> <span class="key">A</span> <span class="key">S</span> <span class="key">D</span> fire · <span class="key">Space</span> bomb (1 at a time) / start</p>
+  <p class="dim">? for all controls</p>
+</div></div>
+
+<div id="paused" class="screen"><div>
+  <h1>PAUSED</h1>
+  <p>Press <span class="key">Esc</span> to resume</p>
+  <p class="leave">Press <span class="key">Q</span> to go back to Game Vibes</p>
+</div></div>
+
+<div id="over" class="screen"><div>
+  <h1 id="over-title">GAME OVER</h1>
+  <p id="over-detail"></p>
+  <p id="over-best" class="key"></p>
+  <p>Press <span class="key">Space</span> to play again</p>
+</div></div>
+
+<div id="help" class="screen"><div>
+  <h1>CONTROLS</h1>
+  <table>
+    <tr><td class="key">← ↑ ↓ →</td><td>Move tank (N / S / E / W)</td></tr>
+    <tr><td class="key">W A S D</td><td>Fire (up / left / down / right)</td></tr>
+    <tr><td class="key">Space</td><td>Drop bomb (start / play again on screens)</td></tr>
+    <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">M</td><td>Sound on or off</td></tr>
+    <tr><td class="key">?</td><td>This help</td></tr>
+  </table>
+  <p class="dim">Press any key to close</p>
+</div></div>
+
+<script type="module">
+
+// =============================================================================
+// SETTINGS — change these.
+// NAME namespaces saved data. PALETTE is the desktop's theme, which Game Vibes hands the game
+// as it opens; the colours written here only stand in without one, so leave them and take
+// every colour in the game from PALETTE.
+// =============================================================================
+const NAME = 'double-fister';
+const PALETTE = themed({
+  mode: 'dark',
+  background: '#1a1b26', foreground: '#a9b1d6', accent: '#7aa2f7', muted: '#414868',
+  red: '#f7768e', green: '#9ece6a', yellow: '#e0af68', blue: '#7aa2f7', magenta: '#ad8ee6', cyan: '#449dab', orange: '#eb927b',
+});
+const BEST_IS = 'higher';                 // 'lower' for times and move counts: then only a won round can set it
+const formatScore = value => Math.floor(value).toLocaleString();
+const KEY_REPEAT = false;                 // true: a held move key repeats, for cursors on boards and cards
+
+// =============================================================================
+// THE FRAME, PART ONE: what the game builds on. Keep it; change only ACTIONS, the camera,
+// the lights and the fog. The game may use: renderer, scene, camera, sun, fitCamera, saved,
+// FIXED_SEED, random, isHeld, wasPressed, pointer, wasClicked, pick, pickPlane, sound, noise,
+// score, best, state, shake, $. Names starting with _ are the frame's alone.
+// =============================================================================
+
+// omarchy-games-vibes-launch opens the game as index.html#palette=<the current theme as JSON>, and
+// `omarchy agent look page --theme` does the same for another theme. #seed=1 replays the same round.
+function launchParam(name) {
+  return new URLSearchParams(location.hash.slice(1)).get(name);
+}
+
+function themed(fallback) {
+  let current = {};
+  try { current = JSON.parse(launchParam('palette') ?? '{}'); } catch {}
+  const palette = { ...fallback };
+  for (const key of Object.keys(fallback)) {
+    const value = current[key];
+    if (key === 'mode' ? value === 'light' || value === 'dark' : /^#[0-9a-f]{6}$/i.test(value ?? '')) palette[key] = value;
+  }
+  return palette;
+}
+
+for (const [key, value] of Object.entries(PALETTE)) document.documentElement.style.setProperty(`--${key}`, value);
+
+// Saved data. Storage can fail or hold junk; the game must still run.
+const saved = {
+  get(key, fallback) { try { const v = JSON.parse(localStorage.getItem(`omarchy-game:${NAME}:${key}`)); return v ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`omarchy-game:${NAME}:${key}`, JSON.stringify(value)); } catch {} },
+  remove(key) { try { localStorage.removeItem(`omarchy-game:${NAME}:${key}`); } catch {} },
+};
+
+// Seeded randomness, so #seed=1 plays the same round on every run.
+const FIXED_SEED = launchParam('seed') !== null;
+let _seed = Number(launchParam('seed') ?? Date.now()) >>> 0;
+function random() {
+  _seed = (_seed + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), _seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+// Without WebGL nothing can draw, so say so in the window rather than show a title screen that never starts.
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (error) {
+  for (const screen of document.querySelectorAll('.screen, #hud')) screen.remove();
+  document.body.insertAdjacentHTML('beforeend', '<div class="screen show"><div><h1>NO 3D</h1><p>This game needs WebGL, and the browser could not start it on this computer.</p><p class="dim"></p></div></div>');
+  document.querySelector('.screen .dim').textContent = error.message;
+  throw error;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(PALETTE.background);
+scene.fog = new THREE.Fog(PALETTE.background, 30, 70);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+
+// Lit this way, a MeshStandardMaterial shows close to its PALETTE colour in dark and light themes alike.
+const _light = PALETTE.mode === 'light';
+scene.add(new THREE.HemisphereLight('#ffffff', PALETTE.background, _light ? 0.7 : 0.9));
+const sun = new THREE.DirectionalLight('#ffffff', _light ? 1.2 : 1.5);
+sun.position.set(6, 15, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 50 });
+scene.add(sun);
+
+// Aim the camera down at a width × depth area around target, tilted from the horizontal, and back it
+// off until all four corners of the area are inside the window with a margin. Call it from resized().
+function fitCamera(width, depth, { tilt = 0.9, target = [0, 0, 0], margin = 0.9 } = {}) {
+  const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => new THREE.Vector3(target[0] + x * width / 2, target[1], target[2] + z * depth / 2));
+  const place = distance => {
+    camera.position.set(target[0], target[1] + distance * Math.sin(tilt), target[2] + distance * Math.cos(tilt));
+    camera.lookAt(...target);
+    camera.updateMatrixWorld();
+  };
+  const fits = () => corners.every(corner => {
+    if (corner.clone().applyMatrix4(camera.matrixWorldInverse).z >= 0) return false;   // behind the camera
+    const p = corner.clone().project(camera);
+    return Math.abs(p.x) <= margin && Math.abs(p.y) <= margin;
+  });
+  let near = 0.5, far = 1000;
+  for (let i = 0; i < 40; i++) {
+    const distance = (near + far) / 2;
+    place(distance);
+    if (fits()) far = distance; else near = distance;
+  }
+  place(far);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (typeof resized === 'function') resized();
+});
+
+// Keys. isHeld() is what is down now. wasPressed() is what went down since it was last asked: once per
+// frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
+const ACTIONS = {
+  // Movement: arrow keys only (N/S/E/W)
+  left: ['ArrowLeft'], right: ['ArrowRight'], up: ['ArrowUp'], down: ['ArrowDown'],
+  // Firing: WASD only, fully independent of movement
+  fireUp: ['KeyW'], fireLeft: ['KeyA'], fireDown: ['KeyS'], fireRight: ['KeyD'],
+  action: ['Space', 'Enter'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
+};
+const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
+let _inStep = false;
+const isHeld = action => ACTIONS[action].some(code => _held.has(code));
+const wasPressed = action => ACTIONS[action].some(code => (_inStep ? _stepPressed : _pressed).has(code));
+addEventListener('keydown', event => {
+  if (Object.values(ACTIONS).flat().includes(event.code)) event.preventDefault();
+  const moving = ['left', 'right', 'up', 'down'].some(action => ACTIONS[action].includes(event.code));
+  if (!event.repeat || (KEY_REPEAT && moving)) { _pressed.add(event.code); _stepPressed.add(event.code); }
+  _held.add(event.code);
+  _unlockSound();
+});
+addEventListener('keyup', event => _held.delete(event.code));
+addEventListener('blur', () => _held.clear());
+
+// The mouse, for games that want it. pointer.x/y run -1..1 across the window; wasClicked(button) works
+// like wasPressed (0 left, 1 middle, 2 right); pick(objects) is the nearest hit under the pointer, or null.
+const pointer = new THREE.Vector2(), _clicks = new Set(), _stepClicks = new Set(), _raycaster = new THREE.Raycaster();
+const wasClicked = (button = 0) => (_inStep ? _stepClicks : _clicks).has(button);
+renderer.domElement.addEventListener('pointermove', event => pointer.set(event.clientX / innerWidth * 2 - 1, -(event.clientY / innerHeight) * 2 + 1));
+renderer.domElement.addEventListener('pointerdown', event => { _clicks.add(event.button); _stepClicks.add(event.button); _unlockSound(); });
+renderer.domElement.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });  // a clicked button must not keep focus for Space
+function pick(objects) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.intersectObjects(objects, true)[0] ?? null;
+}
+function pickPlane(y = 0) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3());
+}
+
+// Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
+let _audio = null, _muted = saved.get('muted', false);
+function _unlockSound() {
+  try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
+}
+function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volume = 0.15) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t + seconds);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  osc.connect(gain).connect(_audio.destination);
+  osc.start(t);
+  osc.stop(t + seconds);
+}
+// Noise for knocks, thuds, explosions and mechanical clicks: lower `tone` sounds duller.
+function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, buffer = _audio.createBuffer(1, Math.ceil(_audio.sampleRate * seconds), _audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const source = _audio.createBufferSource(), filter = _audio.createBiquadFilter(), gain = _audio.createGain();
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = tone;
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  source.connect(filter).connect(gain).connect(_audio.destination);
+  source.start(t);
+}
+
+const $ = id => document.getElementById(id);
+let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
+let _helpFrom = 'title';
+
+// =============================================================================
+// THE GAME — replace this whole section with your game, keeping its shape:
+//   build()            once, at load: meshes, materials, lights, anything reused
+//   reset()            before every round: put everything back to the start
+//   update(dt)         every fixed step while playing: input, movement, rules
+//   draw(dt, alpha)    optional, every frame in every state: animation and effects that change no rules
+//   resized()          optional, at load and when the window changes: fit the camera
+//   screenInput(code)  optional, keys on the title and end screens; return true to keep a key from starting
+//   score              what the HUD shows; set it as the game goes
+//   random()           use instead of Math.random(), so #seed=1 plays the same round every time
+//   endRound(won, { title, detail })   call when the round is lost (false) or won (true)
+// =============================================================================
+const ARENA = 14;              // half-extent of the square play field
+const MOVE_SPEED = 7.5;
+const SHOT_SPEED = 18;
+const FIRE_COOLDOWN = 0.16;    // seconds between shots while a fire key is held
+const BOMB_FUSE = 3.0;         // seconds before explosion
+const TANK_WIDTH = 2.6;        // full tread-to-tread width
+const BLAST_RADIUS = TANK_WIDTH * 1.5;
+const ENEMY_SPEED = MOVE_SPEED * 0.25;
+const ENEMY_CAP = 10;
+const ENEMY_HP = 1;
+const SPAWN_INTERVAL = 2.0;
+const SPAWN_BLOCKED_WAIT = 2.0;
+const ENEMY_HIT_R = 1.35;      // contact radius vs player
+const ALARM_SPEED = MOVE_SPEED;
+const ALARM_HIT_R = 1.5;
+const ALARM_SPAWN_EVERY = 20;  // kills
+
+let tank, turretPivot, muzzleTip;
+let bullets = [], muzzleFlashes = [];
+let bombs = [], explosions = [];
+let enemies = [];
+let alarms = [];
+let facing = { x: 0, z: -1 };  // movement facing (N at start)
+let fireCooldown = 0;
+let shotCount = 0;
+let timeSinceFire = 999;       // seconds since last shot; turret realigns after 1s
+let spawnTimer = 0;
+let nextAlarmScore = ALARM_SPAWN_EVERY;
+
+// Reusable geometry/materials
+let bulletGeo, bulletMat, flashGeo, flashMat;
+let treadMat, bodyMat, turretMat, barrelMat, detailMat, markingMat;
+let bombBodyGeo, bombBodyMat, bombWickGeo, bombWickMat, bombSparkGeo, bombSparkMat, bombHighlightMat;
+let blastRingGeo, blastMat;
+let toasterBodyMat, toasterDarkMat, toasterSlotMat, toasterWingMat, toasterEyeMat;
+let alarmBodyMat, alarmMetalMat, alarmDarkMat;
+
+function makeTank() {
+  const g = new THREE.Group();
+
+  // Treads (left/right)
+  const treadGeo = new THREE.BoxGeometry(0.9, 0.55, 2.6);
+  const leftTread = new THREE.Mesh(treadGeo, treadMat);
+  leftTread.position.set(-0.85, 0.28, 0);
+  leftTread.castShadow = true; leftTread.receiveShadow = true;
+  g.add(leftTread);
+  const rightTread = leftTread.clone();
+  rightTread.position.set(0.85, 0.28, 0);
+  g.add(rightTread);
+
+  // Tread caps (rounded look via small boxes on ends)
+  const capGeo = new THREE.BoxGeometry(0.86, 0.45, 0.25);
+  [[-0.85, 1.25], [-0.85, -1.25], [0.85, 1.25], [0.85, -1.25]].forEach(([x, z]) => {
+    const cap = new THREE.Mesh(capGeo, treadMat);
+    cap.position.set(x, 0.28, z);
+    cap.castShadow = true;
+    g.add(cap);
+  });
+
+  // Tread wheel bumps (visual detail)
+  const wheelGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.92, 8);
+  wheelGeo.rotateZ(Math.PI / 2);
+  for (let i = -2; i <= 2; i++) {
+    [-0.85, 0.85].forEach(x => {
+      const w = new THREE.Mesh(wheelGeo, detailMat);
+      w.position.set(x, 0.18, i * 0.5);
+      g.add(w);
+    });
+  }
+
+  // Hull
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.55, 2.1), bodyMat);
+  hull.position.set(0, 0.62, 0);
+  hull.castShadow = true; hull.receiveShadow = true;
+  g.add(hull);
+
+  // Hull top plate
+  const topPlate = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.12, 1.7), bodyMat);
+  topPlate.position.set(0, 0.95, -0.05);
+  topPlate.castShadow = true;
+  g.add(topPlate);
+
+  // Front slope
+  const slopeGeo = new THREE.BoxGeometry(1.45, 0.18, 0.7);
+  const slope = new THREE.Mesh(slopeGeo, bodyMat);
+  slope.position.set(0, 0.72, -1.05);
+  slope.rotation.x = 0.35;
+  slope.castShadow = true;
+  g.add(slope);
+
+  // Turret base ring
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.7, 0.18, 16), turretMat);
+  ring.position.set(0, 1.0, 0);
+  ring.castShadow = true; ring.receiveShadow = true;
+  g.add(ring);
+
+  // Turret pivot (rotates to show last fire/move direction visually via turret)
+  turretPivot = new THREE.Group();
+  turretPivot.position.set(0, 1.1, 0);
+  g.add(turretPivot);
+
+  // Turret dome
+  const dome = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.45, 1.1), turretMat);
+  dome.position.set(0, 0.22, 0.05);
+  dome.castShadow = true; dome.receiveShadow = true;
+  turretPivot.add(dome);
+
+  // Hatch
+  const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.1, 12), detailMat);
+  hatch.position.set(-0.15, 0.48, 0.1);
+  turretPivot.add(hatch);
+
+  // Barrel
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.6, 10), barrelMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.22, -1.15);
+  barrel.castShadow = true;
+  turretPivot.add(barrel);
+
+  // Barrel tip
+  const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.18, 10), barrelMat);
+  tip.rotation.x = Math.PI / 2;
+  tip.position.set(0, 0.22, -1.9);
+  turretPivot.add(tip);
+
+  // Muzzle tip marker (invisible reference point)
+  muzzleTip = new THREE.Object3D();
+  muzzleTip.position.set(0, 0.22, -2.05);
+  turretPivot.add(muzzleTip);
+
+  // Marking stripes on turret
+  const stripeGeo = new THREE.BoxGeometry(0.98, 0.06, 0.15);
+  [-0.1, 0.15].forEach(z => {
+    const s = new THREE.Mesh(stripeGeo, markingMat);
+    s.position.set(0, 0.35, z);
+    turretPivot.add(s);
+  });
+
+  return g;
+}
+
+function build() {
+  // Floor
+  const floorSize = ARENA * 2 + 6;
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(floorSize, floorSize),
+    new THREE.MeshBasicMaterial({ color: PALETTE.background })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = 0;
+  scene.add(floor);
+
+  const shadows = new THREE.Mesh(new THREE.PlaneGeometry(floorSize, floorSize), new THREE.ShadowMaterial({ opacity: 0.22 }));
+  shadows.rotation.x = -Math.PI / 2;
+  shadows.position.y = 0.01;
+  shadows.receiveShadow = true;
+  scene.add(shadows);
+
+  // Grid for orientation
+  const grid = new THREE.GridHelper(ARENA * 2, ARENA * 2, PALETTE.muted, PALETTE.muted);
+  grid.position.y = 0.015;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.35;
+  scene.add(grid);
+
+  // Arena boundary markers (corner posts + low walls hint)
+  const postGeo = new THREE.BoxGeometry(0.4, 0.6, 0.4);
+  const postMat = new THREE.MeshStandardMaterial({ color: PALETTE.muted, roughness: 0.8 });
+  const corners = [
+    [-ARENA, -ARENA], [ARENA, -ARENA], [-ARENA, ARENA], [ARENA, ARENA]
+  ];
+  corners.forEach(([x, z]) => {
+    const p = new THREE.Mesh(postGeo, postMat);
+    p.position.set(x, 0.3, z);
+    p.castShadow = true;
+    p.receiveShadow = true;
+    scene.add(p);
+  });
+  // Edge lines (thin rails)
+  const railMat = new THREE.MeshStandardMaterial({ color: PALETTE.muted, roughness: 0.9 });
+  const railH = new THREE.Mesh(new THREE.BoxGeometry(ARENA * 2 + 0.4, 0.15, 0.2), railMat);
+  [[0, -ARENA], [0, ARENA]].forEach(([x, z]) => {
+    const r = railH.clone();
+    r.position.set(x, 0.12, z);
+    r.receiveShadow = true;
+    scene.add(r);
+  });
+  const railV = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.15, ARENA * 2 + 0.4), railMat);
+  [[-ARENA, 0], [ARENA, 0]].forEach(([x, z]) => {
+    const r = railV.clone();
+    r.position.set(x, 0.12, z);
+    r.receiveShadow = true;
+    scene.add(r);
+  });
+
+  // Materials
+  treadMat = new THREE.MeshStandardMaterial({ color: PALETTE.muted, roughness: 0.95, metalness: 0.1 });
+  bodyMat = new THREE.MeshStandardMaterial({ color: PALETTE.green, roughness: 0.6, metalness: 0.15 });
+  turretMat = new THREE.MeshStandardMaterial({ color: PALETTE.green, roughness: 0.55, metalness: 0.2 });
+  barrelMat = new THREE.MeshStandardMaterial({ color: PALETTE.foreground, roughness: 0.4, metalness: 0.4 });
+  detailMat = new THREE.MeshStandardMaterial({ color: PALETTE.background, roughness: 0.8, metalness: 0.2 });
+  markingMat = new THREE.MeshStandardMaterial({ color: PALETTE.accent, emissive: PALETTE.accent, emissiveIntensity: 0.25, roughness: 0.5 });
+
+  bulletGeo = new THREE.SphereGeometry(0.22, 10, 10);
+  bulletMat = new THREE.MeshStandardMaterial({ color: PALETTE.yellow, emissive: PALETTE.yellow, emissiveIntensity: 0.9, roughness: 0.2 });
+  flashGeo = new THREE.SphereGeometry(0.35, 8, 8);
+  flashMat = new THREE.MeshBasicMaterial({ color: PALETTE.orange, transparent: true, opacity: 0.9 });
+
+  // Bomb parts (old-timey round bomb with wick)
+  bombBodyGeo = new THREE.SphereGeometry(0.55, 14, 14);
+  bombBodyMat = new THREE.MeshStandardMaterial({ color: '#1f2430', roughness: 0.75, metalness: 0.25 });
+  bombHighlightMat = new THREE.MeshStandardMaterial({ color: PALETTE.muted, roughness: 0.4, metalness: 0.3 });
+  bombWickGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.55, 8);
+  bombWickMat = new THREE.MeshStandardMaterial({ color: PALETTE.yellow, roughness: 0.9, metalness: 0.0 });
+  bombSparkGeo = new THREE.SphereGeometry(0.12, 8, 8);
+  bombSparkMat = new THREE.MeshStandardMaterial({ color: PALETTE.orange, emissive: PALETTE.orange, emissiveIntensity: 1.2 });
+
+  // Blast visuals
+  blastRingGeo = new THREE.RingGeometry(0.2, BLAST_RADIUS, 48);
+  blastMat = new THREE.MeshBasicMaterial({ color: PALETTE.orange, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+
+  // Enemy (flying toaster) materials
+  toasterBodyMat = new THREE.MeshStandardMaterial({ color: PALETTE.foreground, roughness: 0.45, metalness: 0.35 });
+  toasterDarkMat = new THREE.MeshStandardMaterial({ color: PALETTE.muted, roughness: 0.7, metalness: 0.2 });
+  toasterSlotMat = new THREE.MeshStandardMaterial({ color: PALETTE.background, roughness: 0.9 });
+  toasterWingMat = new THREE.MeshStandardMaterial({ color: PALETTE.cyan, roughness: 0.5, metalness: 0.1, emissive: PALETTE.cyan, emissiveIntensity: 0.15 });
+  toasterEyeMat = new THREE.MeshBasicMaterial({ color: PALETTE.red });
+
+  // Alarm clock materials
+  alarmBodyMat = new THREE.MeshStandardMaterial({ color: PALETTE.red, roughness: 0.45, metalness: 0.2 });
+  alarmMetalMat = new THREE.MeshStandardMaterial({ color: PALETTE.yellow, roughness: 0.3, metalness: 0.6 });
+  alarmDarkMat = new THREE.MeshStandardMaterial({ color: PALETTE.background, roughness: 0.8, metalness: 0.1 });
+
+  tank = makeTank();
+  scene.add(tank);
+
+  // A small direction indicator arrow on the ground under tank (helps readability)
+  const arrowShape = new THREE.Shape();
+  arrowShape.moveTo(0, -0.7);
+  arrowShape.lineTo(0.35, 0.1);
+  arrowShape.lineTo(0.12, 0.1);
+  arrowShape.lineTo(0.12, 0.7);
+  arrowShape.lineTo(-0.12, 0.7);
+  arrowShape.lineTo(-0.12, 0.1);
+  arrowShape.lineTo(-0.35, 0.1);
+  arrowShape.closePath();
+  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+  const arrowMat = new THREE.MeshBasicMaterial({ color: PALETTE.accent, transparent: true, opacity: 0.25 });
+  const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+  arrow.rotation.x = -Math.PI / 2;
+  arrow.position.y = 0.02;
+  tank.userData.groundArrow = arrow;
+  scene.add(arrow);
+}
+
+function resized() {
+  fitCamera(ARENA * 2 + 4, ARENA * 2 + 4, { tilt: 0.82, target: [0, 0, 0], margin: 0.92 });
+}
+
+function reset() {
+  // Clear bullets
+  for (const b of bullets) scene.remove(b.mesh);
+  bullets = [];
+  for (const f of muzzleFlashes) scene.remove(f.mesh);
+  muzzleFlashes = [];
+  for (const b of bombs) scene.remove(b.group);
+  bombs = [];
+  for (const e of explosions) scene.remove(e.group);
+  explosions = [];
+  for (const e of enemies) scene.remove(e.group);
+  enemies = [];
+  for (const a of alarms) scene.remove(a.group);
+  alarms = [];
+
+  tank.position.set(0, 0, 0);
+  tank.rotation.y = 0;
+  turretPivot.rotation.y = 0;
+  facing = { x: 0, z: -1 };
+  fireCooldown = 0;
+  shotCount = 0;
+  timeSinceFire = 999;
+  spawnTimer = 2.0; // first spawn after 2s
+  nextAlarmScore = ALARM_SPAWN_EVERY;
+  score = 0;
+  shake = 0;
+
+  // Place ground arrow
+  if (tank.userData.groundArrow) {
+    tank.userData.groundArrow.position.set(tank.position.x, 0.02, tank.position.z);
+    tank.userData.groundArrow.rotation.z = 0;
+  }
+
+  // One alarm clock at start
+  spawnAlarm();
+}
+
+function spawnMuzzleFlash(worldPos) {
+  const mesh = new THREE.Mesh(flashGeo, flashMat.clone());
+  mesh.position.copy(worldPos);
+  scene.add(mesh);
+  muzzleFlashes.push({ mesh, life: 0.08 });
+}
+
+function spawnBullet(dirX, dirZ) {
+  // Get muzzle world position
+  const muzzleWorld = new THREE.Vector3();
+  muzzleTip.getWorldPosition(muzzleWorld);
+
+  const mesh = new THREE.Mesh(bulletGeo, bulletMat);
+  mesh.position.copy(muzzleWorld);
+  mesh.position.y = 1.0; // keep shots level and visible
+  mesh.castShadow = true;
+  scene.add(mesh);
+  bullets.push({ mesh, vx: dirX * SHOT_SPEED, vz: dirZ * SHOT_SPEED, life: 2.2 });
+
+  spawnMuzzleFlash(mesh.position.clone());
+  shotCount += 1;
+
+  // Sound: crisp shot
+  sound(220, 0.08, 'square', 60, 0.12);
+  sound(90, 0.06, 'sawtooth', 40, 0.06);
+}
+
+function makeEmojiFace(emoji) {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+  ctx.font = '100px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(emoji, size / 2, size / 2 + 6);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.05), mat);
+  mesh.userData.emoji = emoji;
+  mesh.userData.texture = tex;
+  return mesh;
+}
+
+function setEmojiFace(mesh, emoji) {
+  if (!mesh || mesh.userData.emoji === emoji) return;
+  const tex = mesh.userData.texture;
+  const c = tex.image;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.font = '100px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(emoji, c.width / 2, c.height / 2 + 6);
+  tex.needsUpdate = true;
+  mesh.userData.emoji = emoji;
+}
+
+function makeAlarmClock() {
+  const g = new THREE.Group();
+
+  // Body (clock)
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.78, 0.42, 20), alarmBodyMat);
+  body.rotation.x = Math.PI / 2;
+  body.position.y = 0.85;
+  body.castShadow = true; body.receiveShadow = true;
+  g.add(body);
+
+  // Face plate
+  const face = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 0.08, 20), new THREE.MeshStandardMaterial({ color: PALETTE.foreground, roughness: 0.6, metalness: 0.1 }));
+  face.rotation.x = Math.PI / 2;
+  face.position.set(0, 0.85, 0.2);
+  g.add(face);
+
+  // Emoji face on front
+  const emoji = makeEmojiFace('😬');
+  emoji.position.set(0, 0.85, 0.25);
+  g.add(emoji);
+  g.userData.face = emoji;
+
+  // Bells
+  [-0.55, 0.55].forEach(x => {
+    const bell = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2), alarmMetalMat);
+    bell.position.set(x, 1.45, 0);
+    bell.rotation.z = x < 0 ? 0.35 : -0.35;
+    bell.castShadow = true;
+    g.add(bell);
+  });
+
+  // Bell top knobs
+  [-0.72, 0.72].forEach(x => {
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), alarmDarkMat);
+    knob.position.set(x, 1.7, 0);
+    g.add(knob);
+  });
+
+  // Legs
+  [-0.35, 0.35].forEach(x => {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.28, 0.12), alarmDarkMat);
+    leg.position.set(x, 0.2, 0.15);
+    leg.rotation.z = x < 0 ? 0.25 : -0.25;
+    g.add(leg);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.22), alarmDarkMat);
+    foot.position.set(x * 1.2, 0.05, 0.18);
+    g.add(foot);
+  });
+
+  // Hammer
+  const hammerStem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.28, 8), alarmDarkMat);
+  hammerStem.position.set(0, 1.62, 0);
+  g.add(hammerStem);
+  const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.08), alarmDarkMat);
+  hammer.position.set(0, 1.76, 0);
+  g.add(hammer);
+
+  // Back ring
+  const back = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.06, 8, 20), alarmMetalMat);
+  back.position.set(0, 0.85, -0.05);
+  g.add(back);
+
+  g.userData.hammer = hammer;
+  return g;
+}
+
+function makeToaster() {
+  const g = new THREE.Group();
+
+  // Body
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 0.75), toasterBodyMat);
+  body.position.y = 0.75;
+  body.castShadow = true; body.receiveShadow = true;
+  g.add(body);
+
+  // Base
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.12, 0.85), toasterDarkMat);
+  base.position.y = 0.28;
+  base.castShadow = true;
+  g.add(base);
+
+  // Feet
+  [[-0.4,-0.25],[0.4,-0.25],[-0.4,0.25],[0.4,0.25]].forEach(([x,z]) => {
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.2, 8), toasterDarkMat);
+    foot.position.set(x, 0.12, z);
+    g.add(foot);
+  });
+
+  // Slots on top
+  [-0.18, 0.18].forEach(x => {
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 0.55), toasterSlotMat);
+    slot.position.set(x, 1.18, 0);
+    g.add(slot);
+  });
+
+  // Lever
+  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.12), toasterDarkMat);
+  lever.position.set(0.62, 0.85, 0.15);
+  g.add(lever);
+  const leverKnob = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.18), toasterDarkMat);
+  leverKnob.position.set(0.7, 0.85, 0.15);
+  g.add(leverKnob);
+
+  // Eyes
+  [-0.22, 0.22].forEach(x => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), toasterEyeMat);
+    eye.position.set(x, 0.82, 0.39);
+    g.add(eye);
+  });
+
+  // Toast peeking out
+  const toast = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.35, 0.08), new THREE.MeshStandardMaterial({ color: PALETTE.yellow, roughness: 0.9 }));
+  toast.position.set(0, 1.35, 0);
+  toast.rotation.z = 0.08;
+  g.add(toast);
+  const crust = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.1), new THREE.MeshStandardMaterial({ color: PALETTE.orange, roughness: 0.9 }));
+  crust.position.set(0, 1.18, 0);
+  g.add(crust);
+
+  // Wings (left/right) - pivot groups for flapping
+  const wingGeo = new THREE.BoxGeometry(1.0, 0.06, 0.45);
+  const wingL = new THREE.Group();
+  wingL.position.set(-0.55, 0.9, 0);
+  const wingLMesh = new THREE.Mesh(wingGeo, toasterWingMat);
+  wingLMesh.position.set(-0.5, 0, 0);
+  wingLMesh.castShadow = true;
+  wingL.add(wingLMesh);
+  g.add(wingL);
+
+  const wingR = new THREE.Group();
+  wingR.position.set(0.55, 0.9, 0);
+  const wingRMesh = new THREE.Mesh(wingGeo, toasterWingMat);
+  wingRMesh.position.set(0.5, 0, 0);
+  wingRMesh.castShadow = true;
+  wingR.add(wingRMesh);
+  g.add(wingR);
+
+  // Little wing feather lines
+  [-0.75, -0.45].forEach(xOff => {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, 0.35), toasterDarkMat);
+    f.position.set(xOff, 0, 0);
+    wingL.add(f);
+  });
+  [0.75, 0.45].forEach(xOff => {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, 0.35), toasterDarkMat);
+    f.position.set(xOff, 0, 0);
+    wingR.add(f);
+  });
+
+  g.userData.wingL = wingL;
+  g.userData.wingR = wingR;
+  return g;
+}
+
+function makeBomb() {
+  const g = new THREE.Group();
+
+  // Round body
+  const body = new THREE.Mesh(bombBodyGeo, bombBodyMat);
+  body.position.y = 0.55;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Highlight band
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.07, 8, 18), bombHighlightMat);
+  band.position.y = 0.72;
+  band.rotation.x = Math.PI / 2;
+  g.add(band);
+
+  // Fuse collar
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.16, 10), bombHighlightMat);
+  collar.position.y = 1.05;
+  collar.castShadow = true;
+  g.add(collar);
+
+  // Wick
+  const wick = new THREE.Mesh(bombWickGeo, bombWickMat);
+  wick.position.set(0.08, 1.32, 0);
+  wick.rotation.z = -0.35;
+  wick.rotation.x = 0.2;
+  wick.castShadow = true;
+  g.add(wick);
+
+  // Spark at wick tip
+  const spark = new THREE.Mesh(bombSparkGeo, bombSparkMat.clone());
+  spark.position.set(0.2, 1.58, 0.05);
+  g.add(spark);
+
+  // Little "B" plate feel via a small disc
+  const plate = new THREE.Mesh(new THREE.CircleGeometry(0.16, 12), new THREE.MeshBasicMaterial({ color: PALETTE.red }));
+  plate.position.set(0, 0.55, 0.56);
+  g.add(plate);
+
+  g.userData.spark = spark;
+  g.userData.wick = wick;
+  return g;
+}
+
+function dropBomb() {
+  if (bombs.length > 0) return; // only one fusing bomb at a time
+  const g = makeBomb();
+  // Drop slightly behind the tank's center so it reads as "placed"
+  g.position.set(tank.position.x, 0, tank.position.z);
+  scene.add(g);
+  bombs.push({ group: g, fuse: BOMB_FUSE, maxFuse: BOMB_FUSE });
+  sound(120, 0.08, 'square', 60, 0.08);
+}
+
+function spawnEnemy() {
+  const side = Math.floor(random() * 4);
+  const t = (random() * 2 - 1) * ARENA;
+  let x, z;
+  if (side === 0) { x = -ARENA; z = t; }       // west edge
+  else if (side === 1) { x = ARENA; z = t; }   // east edge
+  else if (side === 2) { x = t; z = -ARENA; }  // north edge
+  else { x = t; z = ARENA; }                   // south edge
+  const g = makeToaster();
+  g.position.set(x, 0, z);
+  scene.add(g);
+  enemies.push({ group: g, hp: ENEMY_HP, flash: 0, speed: ENEMY_SPEED * (0.9 + random() * 0.2) });
+}
+
+function spawnAlarm() {
+  const side = Math.floor(random() * 4);
+  const t = (random() * 2 - 1) * ARENA;
+  let x, z;
+  if (side === 0) { x = -ARENA; z = t; }
+  else if (side === 1) { x = ARENA; z = t; }
+  else if (side === 2) { x = t; z = -ARENA; }
+  else { x = t; z = ARENA; }
+  const g = makeAlarmClock();
+  g.scale.setScalar(2);
+  g.position.set(x, 0, z);
+  // Diagonal-only movement: pick an initial diagonal direction
+  const dx = random() < 0.5 ? -1 : 1;
+  const dz = random() < 0.5 ? -1 : 1;
+  scene.add(g);
+  alarms.push({ group: g, state: 'chase', timer: 0, speed: ALARM_SPEED, dead: false, dirX: dx, dirZ: dz });
+}
+
+function killEnemy(enemy, byBomb) {
+  // Explosion animation when a toaster is hit/defeated
+  const pos = enemy.group.position.clone();
+  scene.remove(enemy.group);
+  const group = new THREE.Group();
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.15, 0.95, 28),
+    new THREE.MeshBasicMaterial({ color: byBomb ? PALETTE.orange : PALETTE.yellow, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(pos.x, 0.06, pos.z);
+  group.add(ring);
+
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.6, 10, 10),
+    new THREE.MeshBasicMaterial({ color: PALETTE.yellow, transparent: true, opacity: 1 })
+  );
+  flash.position.set(pos.x, 0.9, pos.z);
+  group.add(flash);
+
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 10, 10),
+    new THREE.MeshBasicMaterial({ color: PALETTE.orange, transparent: true, opacity: 1 })
+  );
+  core.position.set(pos.x, 0.8, pos.z);
+  group.add(core);
+
+  const debris = [];
+  const colors = [PALETTE.foreground, PALETTE.orange, PALETTE.yellow, PALETTE.muted];
+  for (let i = 0; i < 12; i++) {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16 + random() * 0.1, 0.16 + random() * 0.1, 0.16 + random() * 0.1),
+      new THREE.MeshBasicMaterial({ color: colors[i % colors.length], transparent: true, opacity: 1 })
+    );
+    m.position.set(pos.x, 0.8 + random() * 0.2, pos.z);
+    const a = random() * Math.PI * 2;
+    const sp = 1.8 + random() * 3.5;
+    group.add(m);
+    debris.push({ mesh: m, vx: Math.cos(a) * sp, vy: 1.8 + random() * 3.0, vz: Math.sin(a) * sp });
+  }
+
+  scene.add(group);
+  explosions.push({ group, ring, flash, core, debris, life: 0.7, maxLife: 0.7 });
+  shake = Math.max(shake, byBomb ? 0.18 : 0.1);
+  noise(0.2, byBomb ? 0.2 : 0.14, byBomb ? 350 : 700);
+  sound(byBomb ? 120 : 320, 0.12, 'sawtooth', 40, 0.09);
+  score += 1;
+  if (score >= nextAlarmScore) {
+    spawnAlarm();
+    nextAlarmScore += ALARM_SPAWN_EVERY;
+  }
+}
+
+function triggerBlast(pos) {
+  // Ground blast ring
+  const ring = new THREE.Mesh(blastRingGeo, blastMat.clone());
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(pos.x, 0.06, pos.z);
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.6, 12, 12), new THREE.MeshBasicMaterial({ color: PALETTE.yellow, transparent: true, opacity: 0.9 }));
+  flash.position.set(pos.x, 0.8, pos.z);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.35, 10, 10), new THREE.MeshBasicMaterial({ color: PALETTE.orange, transparent: true, opacity: 1 }));
+  core.position.set(pos.x, 0.7, pos.z);
+
+  const group = new THREE.Group();
+  group.add(ring);
+  group.add(flash);
+  group.add(core);
+
+  // Debris sparks
+  const debris = [];
+  for (let i = 0; i < 14; i++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.18), new THREE.MeshBasicMaterial({ color: i % 2 ? PALETTE.yellow : PALETTE.orange, transparent: true, opacity: 1 }));
+    m.position.set(pos.x, 0.6, pos.z);
+    const a = random() * Math.PI * 2;
+    const sp = 2 + random() * 4;
+    group.add(m);
+    debris.push({ mesh: m, vx: Math.cos(a) * sp, vy: 2 + random() * 3, vz: Math.sin(a) * sp });
+  }
+
+  scene.add(group);
+  explosions.push({ group, ring, flash, core, debris, life: 0.9, maxLife: 0.9 });
+
+  shake = 0.45;
+  noise(0.45, 0.35, 220);
+  sound(80, 0.25, 'sawtooth', 30, 0.18);
+
+  // Blast defeats any enemy within radius
+  for (const e of enemies) {
+    if (e.hp <= 0) continue;
+    const dx = e.group.position.x - pos.x;
+    const dz = e.group.position.z - pos.z;
+    if (Math.hypot(dx, dz) <= BLAST_RADIUS) {
+      e.hp = 0;
+      killEnemy(e, true);
+    }
+  }
+  enemies = enemies.filter(e => e.hp > 0);
+
+  // Blast also destroys alarm clocks within radius
+  for (const a of alarms) {
+    if (a.dead) continue;
+    const dx = a.group.position.x - pos.x;
+    const dz = a.group.position.z - pos.z;
+    if (Math.hypot(dx, dz) <= BLAST_RADIUS) {
+      a.dead = true;
+      if (a.group.parent) scene.remove(a.group);
+      // small extra pop so it reads clearly
+      const pop = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), new THREE.MeshBasicMaterial({ color: PALETTE.red, transparent: true, opacity: 0.8 }));
+      pop.position.set(a.group.position.x, 0.9, a.group.position.z);
+      const g2 = new THREE.Group(); g2.add(pop);
+      scene.add(g2);
+      explosions.push({ group: g2, ring: { material:{opacity:0}, scale:{setScalar(){}} }, flash: pop, core: { material:{opacity:0}, scale:{setScalar(){}} }, debris: [], life: 0.35, maxLife: 0.35 });
+      sound(160, 0.1, 'square', 60, 0.06);
+    }
+  }
+  alarms = alarms.filter(a => !a.dead);
+
+  // Player caught in blast -> game over
+  const pdx = tank.position.x - pos.x;
+  const pdz = tank.position.z - pos.z;
+  if (Math.hypot(pdx, pdz) <= BLAST_RADIUS) {
+    shake = 0.8;
+    noise(0.6, 0.4, 180);
+    endRound(false, { title: 'SELF-TOASTED', detail: `Caught in a blast. Toasts toasted: ${score}` });
+    return true;
+  }
+  return false;
+}
+
+function explodeBomb(bomb) {
+  const pos = bomb.group.position.clone();
+  scene.remove(bomb.group);
+  return triggerBlast(pos);
+}
+
+function update(dt) {
+  // --- Movement (arrow keys) ---
+  let mx = (isHeld('right') ? 1 : 0) - (isHeld('left') ? 1 : 0);
+  let mz = (isHeld('down') ? 1 : 0) - (isHeld('up') ? 1 : 0);
+
+  if (mx !== 0 || mz !== 0) {
+    // Normalize diagonal movement
+    const len = Math.hypot(mx, mz);
+    mx /= len; mz /= len;
+    tank.position.x += mx * MOVE_SPEED * dt;
+    tank.position.z += mz * MOVE_SPEED * dt;
+
+    // Clamp to arena
+    const pad = 1.2;
+    tank.position.x = THREE.MathUtils.clamp(tank.position.x, -ARENA + pad, ARENA - pad);
+    tank.position.z = THREE.MathUtils.clamp(tank.position.z, -ARENA + pad, ARENA - pad);
+
+    // Face movement direction (tank body). In our coords: -Z is "up/north" on screen.
+    facing.x = mx;
+    facing.z = mz;
+    const targetAngle = Math.atan2(-mx, -mz);
+    // Smooth rotation
+    const current = tank.rotation.y;
+    let diff = targetAngle - current;
+    // Wrap to [-PI, PI]
+    diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    tank.rotation.y = current + diff * Math.min(1, dt * 12);
+  }
+
+  // Keep ground arrow under tank, pointing in facing direction
+  const arrow = tank.userData.groundArrow;
+  if (arrow) {
+    arrow.position.set(tank.position.x, 0.02, tank.position.z);
+    arrow.rotation.set(-Math.PI / 2, 0, Math.atan2(-facing.x, -facing.z));
+  }
+
+  // --- Firing (WASD), independent of movement ---
+  fireCooldown -= dt;
+  timeSinceFire += dt;
+  let fx = (isHeld('fireRight') ? 1 : 0) - (isHeld('fireLeft') ? 1 : 0);
+  let fz = (isHeld('fireDown') ? 1 : 0) - (isHeld('fireUp') ? 1 : 0);
+
+  if (fx !== 0 || fz !== 0) {
+    // Normalize if diagonal (supports diagonal firing naturally)
+    const flen = Math.hypot(fx, fz);
+    fx /= flen; fz /= flen;
+
+    // Aim turret toward fire direction (relative to world, turret is child of tank so compensate tank rotation)
+    const fireWorldAngle = Math.atan2(-fx, -fz);
+    const localTurretAngle = fireWorldAngle - tank.rotation.y;
+    // Snap/track quickly to fire direction for responsive aim
+    let fdiff = localTurretAngle - turretPivot.rotation.y;
+    fdiff = ((fdiff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    turretPivot.rotation.y += fdiff * Math.min(1, dt * 18);
+
+    if (fireCooldown <= 0) {
+      spawnBullet(fx, fz);
+      fireCooldown = FIRE_COOLDOWN;
+      timeSinceFire = 0;
+    }
+  } else if (timeSinceFire >= 1.0) {
+    // After 1s of not firing, rotate turret back to face travel direction
+    let diff = 0 - turretPivot.rotation.y;
+    diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    turretPivot.rotation.y += diff * Math.min(1, dt * 5);
+  }
+
+  // --- Bomb drop (Space) ---
+  if (wasPressed('action')) {
+    dropBomb();
+  }
+
+  // --- Spawn enemies ---
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    if (enemies.length >= ENEMY_CAP) {
+      spawnTimer = SPAWN_BLOCKED_WAIT;
+    } else {
+      const toSpawn = Math.min(2, ENEMY_CAP - enemies.length);
+      for (let i = 0; i < toSpawn; i++) spawnEnemy();
+      spawnTimer = SPAWN_INTERVAL;
+    }
+  }
+
+  // --- Update enemies (move toward player) ---
+  for (const e of enemies) {
+    const dx = tank.position.x - e.group.position.x;
+    const dz = tank.position.z - e.group.position.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const vx = (dx / dist) * e.speed;
+    const vz = (dz / dist) * e.speed;
+    e.group.position.x += vx * dt;
+    e.group.position.z += vz * dt;
+    // Face player
+    e.group.rotation.y = Math.atan2(vx, vz);
+    // Flap wings
+    const flap = Math.sin(performance.now() * 0.012 + e.group.position.x) * 0.6;
+    if (e.group.userData.wingL) e.group.userData.wingL.rotation.z = flap;
+    if (e.group.userData.wingR) e.group.userData.wingR.rotation.z = -flap;
+    // Bob
+    e.group.position.y = 0.25 + Math.sin(performance.now() * 0.005 + e.group.position.z) * 0.12;
+    if (e.flash > 0) e.flash -= dt;
+
+    // Contact with player -> game over
+    const pdx = e.group.position.x - tank.position.x;
+    const pdz = e.group.position.z - tank.position.z;
+    if (Math.hypot(pdx, pdz) < ENEMY_HIT_R) {
+      shake = 0.6;
+      noise(0.6, 0.35, 300);
+      return endRound(false, { title: 'TOASTED', detail: `A winged toaster got you. Toasts toasted: ${score}` });
+    }
+  }
+
+  // --- Update alarm clocks ---
+  for (const a of alarms) {
+    if (a.dead) continue;
+    const face = a.group.userData.face;
+
+    if (a.state === 'chase') {
+      // Move only on diagonals: steer toward player by choosing diagonal quadrant
+      const dx = tank.position.x - a.group.position.x;
+      const dz = tank.position.z - a.group.position.z;
+      a.dirX = dx >= 0 ? 1 : -1;
+      a.dirZ = dz >= 0 ? 1 : -1;
+      const inv = 1 / Math.SQRT2;
+      const vx = a.dirX * inv * a.speed;
+      const vz = a.dirZ * inv * a.speed;
+      a.group.position.x += vx * dt;
+      a.group.position.z += vz * dt;
+      // clamp inside arena
+      const pad = 1.8;
+      a.group.position.x = THREE.MathUtils.clamp(a.group.position.x, -ARENA + pad, ARENA - pad);
+      a.group.position.z = THREE.MathUtils.clamp(a.group.position.z, -ARENA + pad, ARENA - pad);
+      a.group.rotation.y = Math.atan2(vx, vz);
+      // little waddle
+      a.group.rotation.z = Math.sin(performance.now() * 0.01) * 0.06;
+      a.group.position.y = Math.abs(Math.sin(performance.now() * 0.012)) * 0.05;
+      // hammer wiggle
+      if (a.group.userData.hammer) a.group.userData.hammer.rotation.z = Math.sin(performance.now() * 0.02) * 0.4;
+
+      // Touch player -> stop and start fuse sequence (bigger radius for 2x size)
+      const pdx = a.group.position.x - tank.position.x;
+      const pdz = a.group.position.z - tank.position.z;
+      if (Math.hypot(pdx, pdz) < ALARM_HIT_R * 1.5) {
+        a.state = 'confounded';
+        a.timer = 2.0;
+        a.group.rotation.z = 0;
+        a.group.position.y = 0;
+        setEmojiFace(face, '😖');
+        sound(180, 0.12, 'square', 120, 0.08);
+      }
+    } else if (a.state === 'confounded') {
+      a.timer -= dt;
+      // shake in place
+      a.group.rotation.z = Math.sin(performance.now() * 0.03) * 0.08;
+      if (a.timer <= 0) {
+        a.state = 'spiral';
+        a.timer = 1.0;
+        setEmojiFace(face, '😵‍💫');
+        sound(140, 0.15, 'sawtooth', 80, 0.08);
+      }
+    } else if (a.state === 'spiral') {
+      a.timer -= dt;
+      a.group.rotation.z = Math.sin(performance.now() * 0.05) * 0.12;
+      // spin the hammer faster
+      if (a.group.userData.hammer) a.group.userData.hammer.rotation.z += dt * 10;
+      if (a.timer <= 0) {
+        // Explode like a player bomb
+        a.dead = true;
+        const pos = a.group.position.clone();
+        pos.y = 0;
+        scene.remove(a.group);
+        const ended = triggerBlast(pos);
+        if (ended || state !== 'playing') return;
+      }
+    }
+  }
+  alarms = alarms.filter(a => !a.dead);
+
+  // --- Update bullets ---
+  for (const b of bullets) {
+    b.mesh.position.x += b.vx * dt;
+    b.mesh.position.z += b.vz * dt;
+    b.life -= dt;
+    // spin for flair
+    b.mesh.rotation.x += dt * 8;
+    b.mesh.rotation.y += dt * 6;
+  }
+  // Bullet vs enemy collisions (3 hits to defeat)
+  for (const b of bullets) {
+    if (b.life <= 0) continue;
+    for (const e of enemies) {
+      if (e.hp <= 0) continue;
+      const dx = b.mesh.position.x - e.group.position.x;
+      const dz = b.mesh.position.z - e.group.position.z;
+      if (Math.hypot(dx, dz) < 0.95) {
+        b.life = 0;
+        e.hp -= 1;
+        e.flash = 0.12;
+        sound(320, 0.05, 'square', 180, 0.06);
+        if (e.hp <= 0) {
+          killEnemy(e, false);
+        }
+        break;
+      }
+    }
+  }
+  // Remove dead/out-of-bounds bullets
+  const keep = [];
+  for (const b of bullets) {
+    const out = b.life <= 0 || Math.abs(b.mesh.position.x) > ARENA + 2 || Math.abs(b.mesh.position.z) > ARENA + 2;
+    if (out) {
+      scene.remove(b.mesh);
+    } else {
+      keep.push(b);
+    }
+  }
+  bullets = keep;
+  // Cull dead enemies from list (killed by bullets)
+  enemies = enemies.filter(e => {
+    if (e.hp <= 0) return false;
+    return true;
+  });
+
+  // --- Muzzle flashes ---
+  for (const f of muzzleFlashes) {
+    f.life -= dt;
+    f.mesh.material.opacity = Math.max(0, f.life / 0.08);
+    f.mesh.scale.setScalar(1 + (0.08 - f.life) * 6);
+  }
+  for (const f of muzzleFlashes) if (f.life <= 0) scene.remove(f.mesh);
+  muzzleFlashes = muzzleFlashes.filter(f => f.life > 0);
+
+  // --- Bombs (fuse ticking) ---
+  for (const b of bombs) {
+    b.fuse -= dt;
+    const spark = b.group.userData.spark;
+    if (spark) {
+      const t = performance.now() * 0.01;
+      const pulse = 0.7 + Math.sin(t * 10) * 0.3;
+      spark.scale.setScalar(pulse);
+      spark.material.emissiveIntensity = 0.8 + pulse * 0.8;
+    }
+    // Wick burns down visually
+    const wick = b.group.userData.wick;
+    if (wick) {
+      const burn = Math.max(0.2, b.fuse / b.maxFuse);
+      wick.scale.y = burn;
+      wick.position.y = 1.05 + 0.27 * burn;
+    }
+    // Warning beep in last second
+    if (b.fuse < 1.0 && !b._beeped && b.fuse > 0.8) { b._beeped = true; sound(520, 0.05, 'square', 320, 0.05); }
+    if (b.fuse < 0.5 && b._beeped === true) { b._beeped = 2; sound(620, 0.05, 'square', 320, 0.05); }
+  }
+  const stillBombs = [];
+  for (const b of bombs) {
+    if (b.fuse <= 0) {
+      explodeBomb(b);
+      if (state !== 'playing') { bombs = []; return; }
+    } else {
+      stillBombs.push(b);
+    }
+  }
+  bombs = stillBombs;
+
+  // --- Explosions ---
+  for (const e of explosions) {
+    e.life -= dt;
+    const k = Math.max(0, e.life / e.maxLife);
+    e.ring.material.opacity = 0.6 * k;
+    e.ring.scale.setScalar(1 + (1 - k) * 0.4);
+    e.flash.material.opacity = 0.9 * k;
+    e.flash.scale.setScalar(1 + (1 - k) * 2.5);
+    e.core.material.opacity = k;
+    e.core.scale.setScalar(1 + (1 - k) * 1.5);
+    for (const d of e.debris) {
+      d.mesh.position.x += d.vx * dt;
+      d.mesh.position.y += d.vy * dt;
+      d.mesh.position.z += d.vz * dt;
+      d.vy -= 9 * dt;
+      if (d.mesh.position.y < 0.1) { d.mesh.position.y = 0.1; d.vy *= -0.2; d.vx *= 0.7; d.vz *= 0.7; }
+      d.mesh.material.opacity = k;
+      d.mesh.rotation.x += dt * 6;
+    }
+  }
+  for (const e of explosions) if (e.life <= 0) scene.remove(e.group);
+  explosions = explosions.filter(e => e.life > 0);
+}
+
+function draw(dt) {
+  // Idle turret/bob animation when not paused (subtle)
+  if (state === 'playing') {
+    const t = performance.now() * 0.001;
+    tank.position.y = Math.sin(t * 2.0) * 0.015;
+    // Bomb sparks pulse on draw so they animate smoothly
+    for (const b of bombs) {
+      const spark = b.group.userData.spark;
+      if (spark) {
+        const s = 0.75 + Math.sin(performance.now() * 0.02) * 0.25;
+        spark.scale.setScalar(s);
+      }
+    }
+  } else if (state === 'title' || state === 'over' || state === 'won') {
+    // Gentle idle on title screen
+    const t = performance.now() * 0.001;
+    tank.position.y = Math.sin(t * 1.5) * 0.02;
+    turretPivot.rotation.y = Math.sin(t * 0.6) * 0.4;
+  }
+}
+
+// =============================================================================
+// THE FRAME, PART TWO: screens, rounds and the loop. Keep it.
+// =============================================================================
+$('best').textContent = best === null ? '—' : formatScore(best);
+
+function show(next) {
+  state = next;
+  for (const id of ['title', 'paused', 'over', 'help']) $(id).classList.toggle('show', id === next || (id === 'over' && next === 'won'));
+}
+
+function startRound() {
+  reset();
+  _stepPressed.clear();               // the key that started the round is not its first move
+  _stepClicks.clear();
+  show('playing');
+  sound(440, 0.12, 'square', 880);
+}
+
+function endRound(won, { title, detail } = {}) {
+  if (state !== 'playing') return;
+  // A first round that scored nothing sets no best worth cheering.
+  const isBest = BEST_IS === 'lower' ? won && (best === null || score < best) : score > (best ?? 0);
+  if (isBest) { best = score; saved.set('best', best); $('best').textContent = formatScore(best); }
+  $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
+  $('over-detail').textContent = detail ?? `Score ${formatScore(score)}`;
+  $('over-best').textContent = isBest ? 'New best!' : '';
+  show(won ? 'won' : 'over');
+}
+
+for (const line of document.querySelectorAll('.leave')) line.hidden = history.length <= 1;
+
+// The loop: keys → fixed-step simulation → draw → render. Game rules never run in draw.
+const STEP = 1 / 120, _clock = new THREE.Clock();
+let _accumulator = 0;
+
+function frame() {
+  const dt = Math.min(_clock.getDelta(), 0.1);       // a hidden window must not leap ahead
+
+  if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); }
+  if (state === 'help') {
+    if (_pressed.size) show(_helpFrom);
+  } else if (wasPressed('help') && state !== 'playing') {
+    _helpFrom = state;
+    show('help');
+  } else if ((state === 'title' || state === 'over' || state === 'won') && wasPressed('pause') && history.length > 1) {
+    history.back();                                      // back to Game Vibes, which opened the game
+  } else if (state === 'title' || state === 'over' || state === 'won') {
+    const kept = typeof screenInput === 'function' && [..._pressed].some(code => screenInput(code));
+    if (!kept && (wasPressed('action') || wasClicked(0))) startRound();
+  } else if (state === 'paused') {
+    if (wasPressed('pause')) show('playing');
+    else if (wasPressed('leave') && history.length > 1) history.back();   // back to Game Vibes, mid-round
+  } else if (wasPressed('pause')) {
+    show('paused');
+  } else {
+    _accumulator += dt;
+    for (let steps = 0; _accumulator >= STEP && steps < 12 && state === 'playing'; steps++) {
+      _inStep = true;
+      update(STEP);
+      _inStep = false;
+      _stepPressed.clear();
+      _stepClicks.clear();
+      _accumulator -= STEP;
+    }
+  }
+  if (state !== 'playing') { _accumulator = 0; _stepPressed.clear(); _stepClicks.clear(); }
+  _pressed.clear();
+  _clicks.clear();
+
+  if (typeof draw === 'function') draw(dt, _accumulator / STEP);
+  $('score').textContent = formatScore(score);
+  shake = Math.max(0, shake - dt);
+  const shakeX = (Math.random() - 0.5) * shake, shakeY = (Math.random() - 0.5) * shake;
+  camera.position.x += shakeX;
+  camera.position.y += shakeY;
+  renderer.render(scene, camera);
+  camera.position.x -= shakeX;
+  camera.position.y -= shakeY;
+}
+
+build();
+if (typeof resized === 'function') resized();
+reset();
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
